@@ -16,7 +16,6 @@ st.set_page_config(
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def download_market_data(tickers: tuple[str, ...]) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Download adjusted daily prices and basic instrument metadata."""
     prices = yf.download(
         list(tickers),
         period="5y",
@@ -43,23 +42,21 @@ def download_market_data(tickers: tuple[str, ...]) -> tuple[pd.DataFrame, pd.Dat
 
     metadata_rows = []
     for ticker in close_prices.columns:
+        last_price = float(close_prices[ticker].dropna().iloc[-1])
+        currency = "N/A"
+
         try:
-            info = yf.Ticker(ticker).fast_info
-            metadata_rows.append(
-                {
-                    "ticker": ticker,
-                    "last_price": float(close_prices[ticker].dropna().iloc[-1]),
-                    "currency": info.get("currency", "N/A"),
-                }
-            )
+            currency = yf.Ticker(ticker).fast_info.get("currency", "N/A")
         except Exception:
-            metadata_rows.append(
-                {
-                    "ticker": ticker,
-                    "last_price": float(close_prices[ticker].dropna().iloc[-1]),
-                    "currency": "N/A",
-                }
-            )
+            pass
+
+        metadata_rows.append(
+            {
+                "ticker": ticker,
+                "last_price": last_price,
+                "currency": currency,
+            }
+        )
 
     return close_prices, pd.DataFrame(metadata_rows)
 
@@ -70,7 +67,6 @@ def clean_tickers(raw_tickers: str) -> list[str]:
 
 
 def validate_import(uploaded_file) -> pd.DataFrame:
-    """Read a portfolio CSV/XLSX and return ticker and quantity columns."""
     if uploaded_file.name.lower().endswith(".csv"):
         raw = pd.read_csv(uploaded_file)
     else:
@@ -173,7 +169,7 @@ if page == "Portfolio Setup":
         st.subheader("Build a portfolio")
         tickers_raw = st.text_area(
             "Tickers",
-            placeholder="Example: VWCE, MSFT, ASML, IGLN",
+            placeholder="Example: VWCE.DE, MSFT, ASML, IGLN.L",
             help="Separate tickers with commas. If quantities are unknown, PortfolioLab starts with equal weights.",
         )
 
@@ -222,10 +218,21 @@ if page == "Portfolio Setup":
             try:
                 imported_positions = validate_import(uploaded_file)
                 st.success(f"Validated {len(imported_positions)} position(s).")
-                st.dataframe(imported_positions, hide_index=True, use_container_width=True)
+                st.dataframe(
+                    imported_positions,
+                    hide_index=True,
+                    use_container_width=True,
+                )
 
-                if st.button("Use imported portfolio", type="primary", key="import_button"):
-                    save_portfolio(imported_positions, f"Import: {uploaded_file.name}")
+                if st.button(
+                    "Use imported portfolio",
+                    type="primary",
+                    key="import_button",
+                ):
+                    save_portfolio(
+                        imported_positions,
+                        f"Import: {uploaded_file.name}",
+                    )
                     st.rerun()
 
             except Exception as error:
@@ -240,7 +247,7 @@ if page == "Portfolio Setup":
         if st.button("Load demo portfolio", key="demo_button"):
             demo_positions = pd.DataFrame(
                 {
-                    "ticker": ["VWCE.DE", "MSFT", "ASML", "IGLN.DE"],
+                    "ticker": ["VWCE.DE", "MSFT", "ASML", "IGLN.L"],
                     "quantity": [20, 8, 3, 12],
                 }
             )
@@ -266,9 +273,7 @@ if page == "Portfolio Setup":
 
             missing_tickers = sorted(set(tickers) - set(portfolio["ticker"]))
             if missing_tickers:
-                st.warning(
-                    "No usable data was found for: " + ", ".join(missing_tickers)
-                )
+                st.warning("No usable data was found for: " + ", ".join(missing_tickers))
 
             if portfolio.empty:
                 st.error("No valid positions remain after market-data validation.")
@@ -309,7 +314,7 @@ if page == "Portfolio Setup":
 else:
     if st.session_state.get("portfolio_ready", False):
         st.info(
-            "Portfolio input is ready. Risk analytics, optimization and rebalancing "
+            "Portfolio input is ready. Optimization, rebalancing and backtesting "
             "will be activated in the next modules."
         )
     else:
