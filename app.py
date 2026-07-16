@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import yfinance as yf
-
+import plotly.graph_objects as go
 
 st.set_page_config(
     page_title="PortfolioLab",
@@ -103,6 +103,37 @@ def build_portfolio_table(
     result["weight"] = np.where(total_value > 0, result["market_value"] / total_value, 0.0)
     return result.sort_values("market_value", ascending=False).reset_index(drop=True)
 
+def calculate_portfolio_risk(
+    prices: pd.DataFrame, portfolio: pd.DataFrame
+) -> tuple[dict, pd.Series]:
+    available = [ticker for ticker in portfolio["ticker"] if ticker in prices.columns]
+    aligned_prices = prices[available].ffill().dropna()
+
+    weights = portfolio.set_index("ticker").loc[available, "weight"].astype(float)
+    weights = weights / weights.sum()
+
+    daily_returns = aligned_prices.pct_change(fill_method=None).dropna()
+    portfolio_returns = daily_returns.mul(weights, axis=1).sum(axis=1)
+
+    annual_return = (1 + portfolio_returns).prod() ** (252 / len(portfolio_returns)) - 1
+    annual_volatility = portfolio_returns.std() * np.sqrt(252)
+    sharpe_ratio = (
+        (annual_return - 0.02) / annual_volatility
+        if annual_volatility > 0
+        else np.nan
+    )
+
+    cumulative = (1 + portfolio_returns).cumprod()
+    drawdown = cumulative / cumulative.cummax() - 1
+
+    metrics = {
+        "annual_return": annual_return,
+        "annual_volatility": annual_volatility,
+        "sharpe_ratio": sharpe_ratio,
+        "max_drawdown": drawdown.min(),
+        "observations": len(portfolio_returns),
+    }
+    return metrics, portfolio_returns
 
 def save_portfolio(positions: pd.DataFrame, source: str) -> None:
     st.session_state["positions"] = positions
@@ -127,8 +158,8 @@ st.markdown(
             margin-bottom: 1.5rem;
         }
         div[data-testid="stMetric"] {
-            background-color: #f8fafc;
-            border: 1px solid #e2e8f0;
+            background-color: #1e293b;
+            border: 1px solid #334155;
             border-radius: 10px;
             padding: 0.75rem;
         }
@@ -311,11 +342,63 @@ if page == "Portfolio Setup":
                 st.session_state["portfolio_table"] = portfolio
                 st.session_state["price_history"] = prices
 
+elif page == "Risk Dashboard":
+    if "portfolio_table" not in st.session_state or "price_history" not in st.session_state:
+        st.warning("Load a portfolio in Portfolio Setup first.")
+    else:
+        portfolio = st.session_state["portfolio_table"]
+        prices = st.session_state["price_history"]
+
+        try:
+            metrics, portfolio_returns = calculate_portfolio_risk(prices, portfolio)
+        except Exception as error:
+            st.error(f"Risk calculation failed: {error}")
+            st.stop()
+
+        st.markdown(
+            '<p class="subtitle">Historical performance and risk based on adjusted daily closing prices.</p>',
+            unsafe_allow_html=True,
+        )
+
+        col1, col2, col3, col4, col5 = st.columns(5)
+        col1.metric("Annualized return", f'{metrics["annual_return"]:.2%}')
+        col2.metric("Annualized volatility", f'{metrics["annual_volatility"]:.2%}')
+        col3.metric("Sharpe ratio", f'{metrics["sharpe_ratio"]:.2f}')
+        col4.metric("Maximum drawdown", f'{metrics["max_drawdown"]:.2%}')
+        col5.metric("Trading days", f'{metrics["observations"]:,}')
+
+        cumulative = (1 + portfolio_returns).cumprod()
+        equity_chart = go.Figure()
+        equity_chart.add_trace(
+            go.Scatter(
+                x=cumulative.index,
+                y=cumulative.values,
+                mode="lines",
+                line=dict(color="#2563eb", width=2.5),
+                name="Portfolio",
+            )
+        )
+        equity_chart.update_layout(
+            title="Growth of 1.00",
+            template="plotly_white",
+            height=430,
+            margin=dict(l=20, r=20, t=55, b=20),
+            yaxis_title="Portfolio value",
+            xaxis_title=None,
+            showlegend=False,
+        )
+        st.plotly_chart(equity_chart, use_container_width=True)
+
+        st.caption(
+            "Metrics are historical estimates using 252 trading days and a 2% annual "
+            "risk-free rate. Past performance is not indicative of future results."
+        )
+
 else:
     if st.session_state.get("portfolio_ready", False):
         st.info(
             "Portfolio input is ready. Optimization, rebalancing and backtesting "
-            "will be activated in the next modules."
+            "will be activated in later modules."
         )
     else:
         st.warning("Start in Portfolio Setup by entering tickers or importing a portfolio.")
