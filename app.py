@@ -531,6 +531,25 @@ elif page == "Optimizer":
             )
             st.dataframe(min_volatility_table, hide_index=True, use_container_width=True)
 
+        export_data = pd.DataFrame(
+            {
+                "Ticker": tickers,
+                "Maximum Sharpe Weight": [
+                    max_sharpe[ticker] for ticker in tickers
+                ],
+                "Minimum Volatility Weight": [
+                    min_volatility[ticker] for ticker in tickers
+                ],
+            }
+        )
+
+        st.download_button(
+            "Download optimizer allocations (CSV)",
+            data=export_data.to_csv(index=False).encode("utf-8"),
+            file_name="portfoliolab_optimizer_allocations.csv",
+            mime="text/csv",
+        )
+
         st.caption(
             "Simulations use historical annualized returns and covariance with a 2% "
             "risk-free rate. Results are illustrative only and are not investment advice."
