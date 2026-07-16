@@ -173,6 +173,25 @@ def simulate_portfolios(
 
     return simulation_data, available
 
+def build_rebalancing_plan(
+    portfolio: pd.DataFrame, target_weights: pd.Series
+) -> pd.DataFrame:
+    plan = portfolio[["ticker", "quantity", "last_price", "market_value", "weight"]].copy()
+    total_value = plan["market_value"].sum()
+
+    plan["target_weight"] = plan["ticker"].map(target_weights).fillna(0.0)
+    plan["target_value"] = total_value * plan["target_weight"]
+    plan["trade_value"] = plan["target_value"] - plan["market_value"]
+    plan["trade_quantity"] = plan["trade_value"] / plan["last_price"]
+
+    plan["action"] = np.where(
+        plan["trade_value"] > 1,
+        "Buy",
+        np.where(plan["trade_value"] < -1, "Sell", "Hold"),
+    )
+
+    return plan.sort_values("trade_value", ascending=False).reset_index(drop=True)
+
 def save_portfolio(positions: pd.DataFrame, source: str) -> None:
     st.session_state["positions"] = positions
     st.session_state["portfolio_source"] = source
@@ -555,11 +574,90 @@ elif page == "Optimizer":
             "risk-free rate. Results are illustrative only and are not investment advice."
         )
 
+elif page == "Rebalancing":
+    if "portfolio_table" not in st.session_state or "price_history" not in st.session_state:
+        st.warning("Load a portfolio in Portfolio Setup first.")
+    else:
+        portfolio = st.session_state["portfolio_table"]
+        prices = st.session_state["price_history"]
+
+        try:
+            simulations, tickers = simulate_portfolios(prices, portfolio)
+            max_sharpe = simulations.loc[simulations["sharpe_ratio"].idxmax()]
+            target_weights = pd.Series(
+                {ticker: max_sharpe[ticker] for ticker in tickers}
+            )
+            plan = build_rebalancing_plan(portfolio, target_weights)
+        except Exception as error:
+            st.error(f"Rebalancing plan could not be calculated: {error}")
+            st.stop()
+
+        st.markdown(
+            '<p class="subtitle">Compare current portfolio weights with the simulated maximum-Sharpe allocation.</p>',
+            unsafe_allow_html=True,
+        )
+
+        buy_value = plan.loc[plan["trade_value"] > 0, "trade_value"].sum()
+        sell_value = abs(plan.loc[plan["trade_value"] < 0, "trade_value"].sum())
+        turnover = plan["trade_value"].abs().sum() / plan["market_value"].sum()
+
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric("Positions", f"{len(plan)}")
+        col2.metric("Estimated purchases", f"{buy_value:,.2f}")
+        col3.metric("Estimated sales", f"{sell_value:,.2f}")
+        col4.metric("Portfolio turnover", f"{turnover:.2%}")
+
+        display_plan = plan.copy()
+        display_plan["last_price"] = display_plan["last_price"].map(
+            lambda value: f"{value:,.2f}"
+        )
+        display_plan["market_value"] = display_plan["market_value"].map(
+            lambda value: f"{value:,.2f}"
+        )
+        display_plan["weight"] = display_plan["weight"].map(
+            lambda value: f"{value:.2%}"
+        )
+        display_plan["target_weight"] = display_plan["target_weight"].map(
+            lambda value: f"{value:.2%}"
+        )
+        display_plan["target_value"] = display_plan["target_value"].map(
+            lambda value: f"{value:,.2f}"
+        )
+        display_plan["trade_value"] = display_plan["trade_value"].map(
+            lambda value: f"{value:,.2f}"
+        )
+        display_plan["trade_quantity"] = display_plan["trade_quantity"].map(
+            lambda value: f"{value:,.2f}"
+        )
+
+        display_plan = display_plan.rename(
+            columns={
+                "ticker": "Ticker",
+                "quantity": "Current quantity",
+                "last_price": "Last price",
+                "market_value": "Current value",
+                "weight": "Current weight",
+                "target_weight": "Target weight",
+                "target_value": "Target value",
+                "trade_value": "Trade value",
+                "trade_quantity": "Trade quantity",
+                "action": "Action",
+            }
+        )
+
+        st.subheader("Suggested trades")
+        st.dataframe(display_plan, hide_index=True, use_container_width=True)
+
+        st.caption(
+            "Suggested trades use the simulated maximum-Sharpe allocation and latest "
+            "available adjusted closing prices. Taxes, spreads, broker fees, minimum "
+            "order sizes and fractional-share restrictions are not included."
+        )
+
 else:
     if st.session_state.get("portfolio_ready", False):
         st.info(
-            "Portfolio input is ready. Rebalancing and backtesting "
-            "will be activated in later modules."
+            "Portfolio input is ready. Backtesting will be activated in a later module."
         )
     else:
         st.warning("Start in Portfolio Setup by entering tickers or importing a portfolio.")
