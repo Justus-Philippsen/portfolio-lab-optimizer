@@ -5,6 +5,7 @@ import pandas as pd
 import streamlit as st
 import yfinance as yf
 import plotly.graph_objects as go
+import plotly.express as px
 
 st.set_page_config(
     page_title="PortfolioLab",
@@ -134,6 +135,43 @@ def calculate_portfolio_risk(
         "observations": len(portfolio_returns),
     }
     return metrics, portfolio_returns
+
+def simulate_portfolios(
+    prices: pd.DataFrame, portfolio: pd.DataFrame, simulations: int = 5000
+) -> tuple[pd.DataFrame, list[str]]:
+    available = [ticker for ticker in portfolio["ticker"] if ticker in prices.columns]
+    asset_prices = prices[available].ffill().dropna()
+    returns = asset_prices.pct_change(fill_method=None).dropna()
+
+    annual_returns = returns.mean() * 252
+    annual_covariance = returns.cov() * 252
+
+    rng = np.random.default_rng(42)
+    weights = rng.dirichlet(np.ones(len(available)), size=simulations)
+
+    expected_returns = weights @ annual_returns.values
+    expected_volatility = np.sqrt(
+        np.einsum("ij,jk,ik->i", weights, annual_covariance.values, weights)
+    )
+    sharpe_ratios = np.divide(
+        expected_returns - 0.02,
+        expected_volatility,
+        out=np.full(simulations, np.nan),
+        where=expected_volatility > 0,
+    )
+
+    simulation_data = pd.DataFrame(
+        {
+            "expected_return": expected_returns,
+            "expected_volatility": expected_volatility,
+            "sharpe_ratio": sharpe_ratios,
+        }
+    )
+
+    for index, ticker in enumerate(available):
+        simulation_data[ticker] = weights[:, index]
+
+    return simulation_data, available
 
 def save_portfolio(positions: pd.DataFrame, source: str) -> None:
     st.session_state["positions"] = positions
@@ -394,10 +432,114 @@ elif page == "Risk Dashboard":
             "risk-free rate. Past performance is not indicative of future results."
         )
 
+elif page == "Optimizer":
+    if "portfolio_table" not in st.session_state or "price_history" not in st.session_state:
+        st.warning("Load a portfolio in Portfolio Setup first.")
+    else:
+        portfolio = st.session_state["portfolio_table"]
+        prices = st.session_state["price_history"]
+
+        try:
+            simulations, tickers = simulate_portfolios(prices, portfolio)
+        except Exception as error:
+            st.error(f"Optimizer could not run: {error}")
+            st.stop()
+
+        max_sharpe_index = simulations["sharpe_ratio"].idxmax()
+        min_volatility_index = simulations["expected_volatility"].idxmin()
+
+        max_sharpe = simulations.loc[max_sharpe_index]
+        min_volatility = simulations.loc[min_volatility_index]
+
+        st.markdown(
+            '<p class="subtitle">Long-only Monte Carlo portfolio simulation using historical daily returns.</p>',
+            unsafe_allow_html=True,
+        )
+
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric("Simulations", f"{len(simulations):,}")
+        col2.metric("Best Sharpe ratio", f'{max_sharpe["sharpe_ratio"]:.2f}')
+        col3.metric("Max-Sharpe return", f'{max_sharpe["expected_return"]:.2%}')
+        col4.metric("Min-volatility", f'{min_volatility["expected_volatility"]:.2%}')
+
+        frontier_chart = px.scatter(
+            simulations,
+            x="expected_volatility",
+            y="expected_return",
+            color="sharpe_ratio",
+            color_continuous_scale="Viridis",
+            labels={
+                "expected_volatility": "Expected annual volatility",
+                "expected_return": "Expected annual return",
+                "sharpe_ratio": "Sharpe ratio",
+            },
+            title="Simulated efficient frontier",
+            template="plotly_dark",
+        )
+        frontier_chart.update_traces(marker=dict(size=5, opacity=0.65))
+        frontier_chart.add_trace(
+            go.Scatter(
+                x=[max_sharpe["expected_volatility"]],
+                y=[max_sharpe["expected_return"]],
+                mode="markers",
+                marker=dict(color="#facc15", size=14, symbol="star"),
+                name="Maximum Sharpe",
+            )
+        )
+        frontier_chart.add_trace(
+            go.Scatter(
+                x=[min_volatility["expected_volatility"]],
+                y=[min_volatility["expected_return"]],
+                mode="markers",
+                marker=dict(color="#38bdf8", size=12, symbol="diamond"),
+                name="Minimum volatility",
+            )
+        )
+        frontier_chart.update_layout(
+            height=500,
+            margin=dict(l=20, r=20, t=55, b=20),
+            xaxis_tickformat=".0%",
+            yaxis_tickformat=".0%",
+        )
+        st.plotly_chart(frontier_chart, use_container_width=True)
+
+        allocation_left, allocation_right = st.columns(2)
+
+        with allocation_left:
+            st.subheader("Maximum-Sharpe allocation")
+            max_sharpe_table = pd.DataFrame(
+                {
+                    "Ticker": tickers,
+                    "Weight": [max_sharpe[ticker] for ticker in tickers],
+                }
+            )
+            max_sharpe_table["Weight"] = max_sharpe_table["Weight"].map(
+                lambda value: f"{value:.2%}"
+            )
+            st.dataframe(max_sharpe_table, hide_index=True, use_container_width=True)
+
+        with allocation_right:
+            st.subheader("Minimum-volatility allocation")
+            min_volatility_table = pd.DataFrame(
+                {
+                    "Ticker": tickers,
+                    "Weight": [min_volatility[ticker] for ticker in tickers],
+                }
+            )
+            min_volatility_table["Weight"] = min_volatility_table["Weight"].map(
+                lambda value: f"{value:.2%}"
+            )
+            st.dataframe(min_volatility_table, hide_index=True, use_container_width=True)
+
+        st.caption(
+            "Simulations use historical annualized returns and covariance with a 2% "
+            "risk-free rate. Results are illustrative only and are not investment advice."
+        )
+
 else:
     if st.session_state.get("portfolio_ready", False):
         st.info(
-            "Portfolio input is ready. Optimization, rebalancing and backtesting "
+            "Portfolio input is ready. Rebalancing and backtesting "
             "will be activated in later modules."
         )
     else:
