@@ -654,10 +654,145 @@ elif page == "Rebalancing":
             "order sizes and fractional-share restrictions are not included."
         )
 
+elif page == "Backtest & Report":
+    if "portfolio_table" not in st.session_state or "price_history" not in st.session_state:
+        st.warning("Load a portfolio in Portfolio Setup first.")
+    else:
+        portfolio = st.session_state["portfolio_table"]
+        prices = st.session_state["price_history"]
+
+        available = [
+            ticker for ticker in portfolio["ticker"] if ticker in prices.columns
+        ]
+        aligned_prices = prices[available].ffill().dropna()
+        asset_returns = aligned_prices.pct_change(fill_method=None).dropna()
+
+        current_weights = (
+            portfolio.set_index("ticker")
+            .loc[available, "weight"]
+            .astype(float)
+        )
+        current_weights = current_weights / current_weights.sum()
+
+        equal_weights = pd.Series(
+            np.ones(len(available)) / len(available),
+            index=available,
+        )
+
+        portfolio_returns = asset_returns.mul(current_weights, axis=1).sum(axis=1)
+        equal_weight_returns = asset_returns.mul(equal_weights, axis=1).sum(axis=1)
+
+        portfolio_growth = (1 + portfolio_returns).cumprod()
+        equal_growth = (1 + equal_weight_returns).cumprod()
+
+        portfolio_drawdown = portfolio_growth / portfolio_growth.cummax() - 1
+        equal_drawdown = equal_growth / equal_growth.cummax() - 1
+
+        def annualized_return(returns: pd.Series) -> float:
+            return (1 + returns).prod() ** (252 / len(returns)) - 1
+
+        def annualized_volatility(returns: pd.Series) -> float:
+            return returns.std() * np.sqrt(252)
+
+        st.markdown(
+            '<p class="subtitle">Historical comparison of your current market-value allocation and an equal-weight reference portfolio.</p>',
+            unsafe_allow_html=True,
+        )
+
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric(
+            "Portfolio return",
+            f"{annualized_return(portfolio_returns):.2%}",
+        )
+        col2.metric(
+            "Equal-weight return",
+            f"{annualized_return(equal_weight_returns):.2%}",
+        )
+        col3.metric(
+            "Portfolio volatility",
+            f"{annualized_volatility(portfolio_returns):.2%}",
+        )
+        col4.metric(
+            "Portfolio max drawdown",
+            f"{portfolio_drawdown.min():.2%}",
+        )
+
+        backtest_chart = go.Figure()
+        backtest_chart.add_trace(
+            go.Scatter(
+                x=portfolio_growth.index,
+                y=portfolio_growth.values,
+                mode="lines",
+                name="Current allocation",
+                line=dict(color="#2563eb", width=2.5),
+            )
+        )
+        backtest_chart.add_trace(
+            go.Scatter(
+                x=equal_growth.index,
+                y=equal_growth.values,
+                mode="lines",
+                name="Equal-weight reference",
+                line=dict(color="#94a3b8", width=2, dash="dash"),
+            )
+        )
+        backtest_chart.update_layout(
+            title="Historical growth comparison",
+            template="plotly_dark",
+            height=460,
+            margin=dict(l=20, r=20, t=55, b=20),
+            yaxis_title="Growth of 1.00",
+            xaxis_title=None,
+            legend_title=None,
+        )
+        st.plotly_chart(backtest_chart, use_container_width=True)
+
+        report_table = pd.DataFrame(
+            {
+                "Metric": [
+                    "Annualized return",
+                    "Annualized volatility",
+                    "Maximum drawdown",
+                ],
+                "Current allocation": [
+                    annualized_return(portfolio_returns),
+                    annualized_volatility(portfolio_returns),
+                    portfolio_drawdown.min(),
+                ],
+                "Equal-weight reference": [
+                    annualized_return(equal_weight_returns),
+                    annualized_volatility(equal_weight_returns),
+                    equal_drawdown.min(),
+                ],
+            }
+        )
+
+        display_report = report_table.copy()
+        display_report["Current allocation"] = display_report[
+            "Current allocation"
+        ].map(lambda value: f"{value:.2%}")
+        display_report["Equal-weight reference"] = display_report[
+            "Equal-weight reference"
+        ].map(lambda value: f"{value:.2%}")
+
+        st.subheader("Backtest summary")
+        st.dataframe(display_report, hide_index=True, use_container_width=True)
+
+        st.download_button(
+            "Download backtest summary (CSV)",
+            data=report_table.to_csv(index=False).encode("utf-8"),
+            file_name="portfoliolab_backtest_summary.csv",
+            mime="text/csv",
+        )
+
+        st.caption(
+            "This is a historical, static-weight comparison using adjusted daily "
+            "closing prices. It excludes trading costs, taxes, rebalancing frequency "
+            "and future changes in the portfolio."
+        )
+
 else:
     if st.session_state.get("portfolio_ready", False):
-        st.info(
-            "Portfolio input is ready. Backtesting will be activated in a later module."
-        )
+        st.info("Portfolio input is ready.")
     else:
         st.warning("Start in Portfolio Setup by entering tickers or importing a portfolio.")
